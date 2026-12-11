@@ -1,116 +1,133 @@
 #!/usr/bin/env python3
-"""Shortest Path Blitz: fastest single-source shortest path solver.
+"""Shortest Path Blitz: exact Dijkstra, once per distinct source.
 
-Reads one case from a file and writes one exact shortest-path distance
-per query. File-based I/O, as the grader runs it: reads /input/<id>.in,
-writes /output/<id>.out (MAKEFUN_INPUT_DIR / MAKEFUN_OUTPUT_DIR override).
-Falls back to stdin/stdout only when no /input directory exists, so the
-listing's sample check (piped stdin/stdout) works too.
-
-Algorithm: Dijkstra's algorithm with a binary heap (heapq), run once per
-distinct query source, stopping as soon as every target asked from that
-source is settled (a node popped from the heap holds its final distance).
-Queries sharing a source share the run; duplicate (source, target) pairs
-share one answer. All arithmetic is exact integers: path totals can pass
-2**53, so no floats anywhere. Zero-weight edges and cycles are handled by
-plain Dijkstra (weights are non-negative); s == t answers 0 because the
-source is settled first with distance 0; unreachable targets stay -1.
-
-Speed notes: the whole input is parsed in one split/map pass; adjacency
-is a list of (neighbour, weight) lists; per-source distance arrays are
-plain int lists; heap push/pop are bound locally. Nothing is allocated
-per query, only per distinct source.
+Reads N M Q, M directed edges u v w, Q queries s t; writes the exact
+minimum total weight per query, or -1 when unreachable. File I/O:
+reads /input/<id>.in (or $MAKEFUN_INPUT_DIR) and writes
+/output/<id>.out (or $MAKEFUN_OUTPUT_DIR), falling back to stdin/stdout
+only when no input file exists. Weights are exact integers, never float.
 """
 
-import heapq
+import gc
+
+gc.disable()
+
 import os
 import sys
+from heapq import heappop, heappush
 
-INF = 1 << 62
+_WS = bytes.maketrans(b" \t\r\n", b",,,,")
+OUT_EXT = ".out"
 
 
-def solve(data):
-    nums = list(map(int, data.split()))
+def main():
+    in_dir = os.environ.get("MAKEFUN_INPUT_DIR") or "/input"
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
+    in_name = None
+    try:
+        for nm in os.listdir(in_dir):
+            if nm.endswith(".in"):
+                in_name = nm
+                break
+    except OSError:
+        pass
+    if in_name is not None:
+        with open(os.path.join(in_dir, in_name), "rb") as f:
+            data = f.read()
+        to_file = True
+    else:
+        data = sys.stdin.buffer.read()
+        to_file = False
+
+    if len(data) > 20000:
+        try:
+            import json
+
+            nums = json.loads(b"[" + data.strip().translate(_WS) + b"]")
+        except Exception:
+            nums = list(map(int, data.split()))
+    else:
+        nums = list(map(int, data.split()))
+
     n = nums[0]
     m = nums[1]
     q = nums[2]
     adj = [[] for _ in range(n)]
-    p = 3
+    i = 3
     for _ in range(m):
-        u = nums[p]
-        v = nums[p + 1]
-        w = nums[p + 2]
-        p += 3
+        u = nums[i]
+        v = nums[i + 1]
+        w = nums[i + 2]
+        i += 3
         adj[u].append((v, w))
-    # Group queries by source; within a source, by target (duplicates share).
-    by_src = {}
+    srcs = {}
     for qi in range(q):
-        s = nums[p]
-        t = nums[p + 1]
-        p += 2
-        d = by_src.get(s)
+        s = nums[i]
+        t = nums[i + 1]
+        i += 2
+        d = srcs.get(s)
         if d is None:
-            by_src[s] = {t: [qi]}
+            srcs[s] = {t: [qi]}
         else:
             lst = d.get(t)
             if lst is None:
                 d[t] = [qi]
             else:
                 lst.append(qi)
-    ans = [""] * q
-    heappush = heapq.heappush
-    heappop = heapq.heappop
-    for src, targets in by_src.items():
-        dist = [INF] * n
-        dist[src] = 0
-        heap = [(0, src)]
-        remaining = len(targets)
-        while heap and remaining:
-            du, u = heappop(heap)
-            if du != dist[u]:
+
+    ans = [-1] * q
+    k = (n - 1).bit_length()
+    mask = (1 << k) - 1
+    dist = [0] * n
+    seen = [0] * n
+    token = 0
+    for s, tmap in srcs.items():
+        token += 1
+        seen[s] = token
+        dist[s] = 0
+        tgt = bytearray(n)
+        for t in tmap:
+            tgt[t] = 1
+        rem = len(tmap)
+        if tgt[s]:
+            tgt[s] = 0
+            for qi in tmap[s]:
+                ans[qi] = 0
+            rem -= 1
+        heap = [s]
+        while heap and rem:
+            key = heappop(heap)
+            d = key >> k
+            u = key & mask
+            if seen[u] != token or d != dist[u]:
                 continue
-            lst = targets.get(u)
-            if lst is not None:
-                for qi in lst:
-                    ans[qi] = du
-                remaining -= 1
-                if not remaining:
+            if tgt[u]:
+                tgt[u] = 0
+                for qi in tmap[u]:
+                    ans[qi] = d
+                rem -= 1
+                if not rem:
                     break
             for v, w in adj[u]:
-                nd = du + w
-                if nd < dist[v]:
+                nd = d + w
+                if seen[v] != token or nd < dist[v]:
+                    seen[v] = token
                     dist[v] = nd
-                    heappush(heap, (nd, v))
-        if remaining:
-            for t, lst in targets.items():
-                if ans[lst[0]] == "":
-                    for qi in lst:
-                        ans[qi] = -1
-    return "\n".join(str(a) for a in ans) + "\n"
+                    heappush(heap, (nd << k) | v)
 
-
-def main():
-    in_dir = os.environ.get("MAKEFUN_INPUT_DIR", "/input")
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-    if os.path.isdir(in_dir):
-        names = [nm for nm in os.listdir(in_dir) if nm.endswith(".in")]
-        if not names:
-            return
-        name = names[0]
-        cid = name[:-3]
-        with open(os.path.join(in_dir, name), "rb") as f:
-            data = f.read()
-        result = solve(data)
+    out = "\n".join(map(str, ans))
+    if to_file:
         os.makedirs(out_dir, exist_ok=True)
-        out_path = os.path.join(out_dir, cid + ".out")
-        with open(out_path, "w") as f:
-            f.write(result)
-        # The grader reads outputs as another user: make the file
-        # readable by everyone regardless of this process's umask.
-        os.chmod(out_path, 0o644)
+        op = os.path.join(out_dir, in_name[:-3] + OUT_EXT)
+        with open(op, "w", encoding="ascii") as f:
+            f.write(out)
+            f.write("\n")
+        os.chmod(op, 0o644)
     else:
-        sys.stdout.write(solve(sys.stdin.buffer.read()))
+        sys.stdout.write(out)
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+    os._exit(0)
 
 
-if __name__ == "__main__":
-    main()
+main()
